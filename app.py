@@ -6,6 +6,7 @@ Streamlit app that (1) scores how likely a telecom customer is to cancel,
 carry the most risk, and (4) writes a short retention brief for a non-technical manager.
 """
 import os
+import re
 
 import matplotlib
 import numpy as np
@@ -256,14 +257,20 @@ def get_secret(name, default=None):
 
 
 def call_llm(system, user, key, model):
+    payload = {"model": model, "temperature": 0.3, "max_tokens": 1500,
+               "messages": [{"role": "system", "content": system},
+                            {"role": "user", "content": user}]}
+    if model.startswith("openai/gpt-oss"):
+        payload["reasoning_effort"] = "low"  # keeps the model from spending its token budget on hidden reasoning
     r = requests.post("https://api.groq.com/openai/v1/chat/completions",
                       headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                      json={"model": model, "temperature": 0.3, "max_tokens": 350,
-                            "messages": [{"role": "system", "content": system},
-                                         {"role": "user", "content": user}]},
-                      timeout=30)
+                      json=payload, timeout=45)
     r.raise_for_status()
-    return r.json()["choices"][0]["message"]["content"].strip()
+    text = (r.json()["choices"][0]["message"].get("content") or "").strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    if not text:
+        raise ValueError("the model returned an empty answer")
+    return text
 
 
 # ----------------------------------------------------------------------------------
@@ -431,7 +438,7 @@ def tab_check(bundle):
 
         st.markdown("#### AI retention brief")
         key = get_secret("GROQ_API_KEY")
-        model = get_secret("GROQ_MODEL", "llama-3.3-70b-versatile")
+        model = get_secret("GROQ_MODEL", "openai/gpt-oss-120b")
         st.caption("AI advisor connected." if key else "AI advisor not connected (no API key). The rule-based actions above still work.")
         if st.button("Write a retention brief", disabled=not key):
             profile = "\n".join(f"- {k_}: {v}" for k_, v in {
@@ -446,7 +453,7 @@ def tab_check(bundle):
                     st.info(call_llm(SYSTEM_PROMPT, user, key, model))
             except Exception as e:
                 st.warning("The AI advisor could not be reached, so here are the rule-based actions above instead. "
-                           f"({type(e).__name__})")
+                           f"({type(e).__name__}: {str(e)[:140]})")
 
 
 def tab_drivers(bundle):
